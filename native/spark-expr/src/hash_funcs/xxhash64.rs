@@ -21,7 +21,7 @@ use twox_hash::XxHash64;
 use datafusion::{
     arrow::{
         array::*,
-        datatypes::{ArrowDictionaryKeyType, ArrowNativeType, DataType, Field},
+        datatypes::{ArrowDictionaryKeyType, ArrowNativeType, DataType, Field, TimeUnit},
     },
     common::{internal_err, ScalarValue},
     config::ConfigOptions,
@@ -44,15 +44,9 @@ const SPARK_DEFAULT_SEED: i64 = 42;
 /// Compatible arguments at the default seed are delegated to `datafusion-spark`'s
 /// `SparkXxhash64`. The Comet kernel is kept for:
 /// - a non-default seed (`SparkXxhash64` always starts from 42)
-/// - `Struct` (and anything containing one), and a `Dictionary` nested in a list/map. DataFusion
-///   56's `SparkXxhash64` matches Spark for both (apache/datafusion#25774,
-///   apache/datafusion#25813), and #7764 tracks routing them to it.
-/// - wide decimals: `SparkXxhash64` hashes fixed-width little-endian bytes instead
-///   of Spark's minimal signed big-endian representation
-/// - `Time64`, which `SparkXxhash64` does not dispatch
-/// - `Float32`/`Float64` (and anything containing one): `SparkXxhash64` hashes the raw bits of a
-///   NaN, where Spark hashes every NaN as the canonical NaN
-///   (<https://github.com/apache/datafusion/issues/25913>)
+/// - `Date64` and non-microsecond timestamps: DataFusion Spark normalizes these to Spark's
+///   date or timestamp units, while Comet hashes their physical Arrow values
+/// - `Struct`, nested dictionaries, wide decimals, `Time64`, and floats
 pub fn spark_xxhash64(args: &[ColumnarValue]) -> Result<ColumnarValue, DataFusionError> {
     let length = args.len();
     let seed = &args[length - 1];
@@ -133,7 +127,7 @@ fn type_compatible_with_spark_xxhash64(dt: &DataType, in_list_or_map: bool) -> b
     match dt {
         Boolean | Int8 | Int16 | Int32 | Int64 => true,
         Utf8 | LargeUtf8 | Binary | LargeBinary | FixedSizeBinary(_) => true,
-        Date32 | Date64 | Timestamp(_, _) => true,
+        Date32 | Timestamp(TimeUnit::Microsecond, _) => true,
         Decimal128(precision, _) => *precision <= 18,
         Dictionary(_, value) if !in_list_or_map => {
             type_compatible_with_spark_xxhash64(value.as_ref(), true)
@@ -147,9 +141,6 @@ fn type_compatible_with_spark_xxhash64(dt: &DataType, in_list_or_map: bool) -> b
                 .all(|f| type_compatible_with_spark_xxhash64(f.data_type(), true)),
             _ => false,
         },
-        // Struct: `SparkXxhash64` hashes child buffers without applying the parent null
-        // mask. Time64 is a Comet-only dispatch arm. Float32/Float64: `SparkXxhash64` does not
-        // canonicalize NaN.
         _ => false,
     }
 }
