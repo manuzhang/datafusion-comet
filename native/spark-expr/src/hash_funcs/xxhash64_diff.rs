@@ -27,18 +27,18 @@
 //! | --- | --- |
 //! | Boolean, Int8/16/32/64, Float32/64 | yes |
 //! | Utf8, LargeUtf8, Binary, LargeBinary, FixedSizeBinary | yes |
-//! | Date32, Date64, Timestamp | yes |
-//! | Decimal128 precision ≤ 18 | yes |
-//! | Decimal128 precision > 18 | **no** — upstream uses fixed-width little-endian bytes |
+//! | Date32, Timestamp(us) | yes |
+//! | Date64, Timestamp(s/ms/ns) | **no** — upstream normalizes the units |
+//! | Decimal128 | yes |
 //! | Dictionary (top-level) | yes |
 //! | List / LargeList / FixedSizeList of primitives | yes |
 //! | Map&lt;Utf8, Int32&gt; / Map&lt;Int32, Utf8&gt; / Map&lt;Utf8, Utf8&gt; / Map&lt;Int32, Int32&gt; | yes |
-//! | Map&lt;Utf8, Decimal128&gt; | only for precision ≤ 18 |
+//! | Map&lt;Utf8, Decimal128&gt; | yes |
 //! | Struct (non-null parent) | yes, but not routed (see below) |
 //! | Struct NULL with hidden children | yes (apache/datafusion#25774), but not routed (#7764) |
 //! | List&lt;Dictionary&gt; | yes (apache/datafusion#25813), but not routed (#7764) |
-//! | Time64(ns) | **no** — upstream does not dispatch |
-//! | Float32/64 NaN with non-canonical bits | **no** — upstream hashes the raw bits |
+//! | Time64(ns) | yes, but not routed |
+//! | Float32/64 NaN with non-canonical bits | yes, but not routed |
 //! | custom seed | **no** — `SparkXxhash64` hardcodes 42 |
 
 use super::{create_xxhash64_hashes, spark_xxhash64};
@@ -49,7 +49,8 @@ use arrow::array::{
     Array, ArrayRef, BinaryArray, BooleanArray, Date32Array, DictionaryArray, FixedSizeBinaryArray,
     FixedSizeListArray, Float32Array, Float64Array, Int16Array, Int32Array, Int64Array, Int8Array,
     LargeBinaryArray, LargeListArray, LargeStringArray, ListArray, StringArray, StructArray,
-    Time64NanosecondArray, TimestampMicrosecondArray,
+    Time64NanosecondArray, TimestampMicrosecondArray, TimestampMillisecondArray,
+    TimestampNanosecondArray, TimestampSecondArray,
 };
 use arrow::buffer::{NullBuffer, OffsetBuffer};
 use arrow::datatypes::{DataType, Field, Fields, Int32Type, Int8Type};
@@ -123,18 +124,6 @@ fn assert_compatible(label: &str, arrays: &[ArrayRef]) {
     let expr = comet_expr(arrays, SPARK_DEFAULT_SEED as i64)
         .unwrap_or_else(|e| panic!("{label}: Comet expression failed: {e}"));
     assert_eq!(expr, upstream, "{label}: expression mismatch");
-}
-
-// The pinned DataFusion implementation still uses the old decimal encoding.
-// Spark parity is checked separately; routing must not reintroduce that encoding.
-fn assert_wide_decimal_uses_comet(label: &str, arrays: &[ArrayRef]) {
-    let kernel = comet_kernel(arrays, SPARK_DEFAULT_SEED).unwrap();
-    let upstream = spark_xxhash64_upstream(arrays).unwrap();
-    assert_ne!(
-        kernel, upstream,
-        "{label}: expected different decimal encodings"
-    );
-    assert_eq!(comet_expr(arrays, 42).unwrap(), kernel, "{label}: routing");
 }
 
 fn col(array: impl Array + 'static) -> Vec<ArrayRef> {
@@ -443,24 +432,16 @@ fn float64() {
     );
 }
 
-/// Spark hashes NaN through `doubleToLongBits`, which canonicalizes it. `SparkXxhash64` hashes the
-/// raw bits, so it differs from Spark for a NaN with the sign bit set.
+/// Spark hashes all NaN bit patterns as the canonical NaN.
 #[test]
-fn non_canonical_nan_diverges_from_spark_xxhash64() {
-    let values: ArrayRef = Arc::new(Float64Array::from(vec![
+fn non_canonical_nan_hashes_like_canonical_nan() {
+    let values = col(Float64Array::from(vec![
         f64::NAN,
         f64::from_bits(0xfff8_0000_0000_0000),
     ]));
-    let comet = comet_kernel(&[Arc::clone(&values)], SPARK_DEFAULT_SEED).unwrap();
-    let expr = comet_expr(&[Arc::clone(&values)], SPARK_DEFAULT_SEED as i64).unwrap();
-    let upstream = spark_xxhash64_upstream(&[values]).unwrap();
-    assert_eq!(expr, comet, "floats must not be delegated to SparkXxhash64");
-    assert_eq!(comet[0], upstream[0], "the canonical NaN still matches");
-    assert_eq!(comet[1], comet[0], "every NaN hashes as the canonical NaN");
-    assert_ne!(
-        comet[1], upstream[1],
-        "SparkXxhash64 hashes the raw bits of a NaN"
-    );
+    assert_compatible("non-canonical NaN", &values);
+    let hashes = comet_expr(&values, SPARK_DEFAULT_SEED as i64).unwrap();
+    assert_eq!(hashes[0], hashes[1]);
 }
 
 #[test]
@@ -548,17 +529,41 @@ fn date32() {
     );
 }
 
+fn assert_physical_i64_hash(label: &str, arrays: &[ArrayRef], physical: &[ArrayRef]) {
+    let expected = comet_kernel(physical, SPARK_DEFAULT_SEED).unwrap();
+    let upstream = spark_xxhash64_upstream(arrays).unwrap();
+    assert_ne!(expected, upstream, "{label}: upstream normalizes units");
+    let actual = comet_expr(arrays, SPARK_DEFAULT_SEED as i64).unwrap();
+    assert_eq!(actual, expected, "{label}: preserve physical-value hashes");
+}
+
 #[test]
-fn date64() {
-    assert_compatible(
+fn date64_keeps_physical_hash() {
+    let values = vec![Some(0), Some(86_400_000), Some(-86_400_000), None];
+    assert_physical_i64_hash(
         "Date64",
-        &col(arrow::array::Date64Array::from(vec![
-            Some(0),
-            Some(86_400_000),
-            Some(-86_400_000),
-            None,
-        ])),
+        &col(arrow::array::Date64Array::from(values.clone())),
+        &col(Int64Array::from(values)),
     );
+}
+
+#[test]
+fn non_microsecond_timestamps_keep_physical_hash() {
+    let values = vec![Some(0), Some(2_000), Some(-2_000), None];
+    let physical = col(Int64Array::from(values.clone()));
+    for (label, arrays) in [
+        (
+            "Timestamp(s)",
+            col(TimestampSecondArray::from(values.clone())),
+        ),
+        (
+            "Timestamp(ms)",
+            col(TimestampMillisecondArray::from(values.clone())),
+        ),
+        ("Timestamp(ns)", col(TimestampNanosecondArray::from(values))),
+    ] {
+        assert_physical_i64_hash(label, &arrays, &physical);
+    }
 }
 
 #[test]
@@ -617,7 +622,7 @@ fn decimal128_precision_18_fits_i64() {
 #[test]
 fn decimal128_precision_20_does_not_fit_i64() {
     let too_big = 10_000_000_000_000_000_000i128; // 1e19, beyond i64::MAX
-    assert_wide_decimal_uses_comet(
+    assert_compatible(
         "Decimal128(20,2)",
         &col(decimal128(
             20,
@@ -637,7 +642,7 @@ fn decimal128_precision_20_does_not_fit_i64() {
 #[test]
 fn decimal128_precision_38() {
     let wide = 10i128.pow(28);
-    assert_wide_decimal_uses_comet(
+    assert_compatible(
         "Decimal128(38,10)",
         &col(decimal128(
             38,
@@ -655,7 +660,7 @@ fn decimal128_precision_38() {
 }
 
 #[test]
-fn wide_decimal_list_and_dictionary_use_comet() {
+fn wide_decimal_list_and_dictionary_match() {
     let values: ArrayRef = Arc::new(decimal128(38, 0, vec![Some(128), Some(-129), None]));
     let dict: ArrayRef = Arc::new(
         DictionaryArray::<Int8Type>::try_new(
@@ -671,7 +676,7 @@ fn wide_decimal_list_and_dictionary_use_comet() {
         None,
     ));
     for array in [dict, list] {
-        assert_wide_decimal_uses_comet("nested wide decimal", &[array]);
+        assert_compatible("nested wide decimal", &[array]);
     }
 }
 
@@ -977,7 +982,7 @@ fn map_utf8_decimal128_small() {
 #[test]
 fn map_utf8_decimal128_large() {
     let wide = 10_000_000_000_000_000_000i128;
-    assert_wide_decimal_uses_comet(
+    assert_compatible(
         "Map<Utf8,Decimal128(20,2)>",
         &[map_utf8_decimal(
             20,
@@ -1138,26 +1143,16 @@ fn spark_xxhash64_does_not_take_a_trailing_seed_argument() {
     assert_ne!(comet, upstream_default);
 }
 
-// ---------------------------------------------------------------------------
-// Types Comet supports that SparkXxhash64 does not
-// ---------------------------------------------------------------------------
-
 #[test]
-fn time64_nanosecond_is_comet_only() {
-    let array: ArrayRef = Arc::new(Time64NanosecondArray::from(vec![
-        Some(0),
-        Some(1_000),
-        None,
-        Some(-1),
-    ]));
-    let comet =
-        comet_kernel(&[Arc::clone(&array)], SPARK_DEFAULT_SEED).expect("Comet hashes Time64(ns)");
-    let expr = comet_expr(&[Arc::clone(&array)], SPARK_DEFAULT_SEED as i64).unwrap();
-    assert_eq!(expr, comet);
-    let upstream = spark_xxhash64_upstream(&[array]);
-    assert!(
-        upstream.is_err(),
-        "SparkXxhash64 is not expected to hash Time64: {upstream:?}"
+fn time64_nanosecond() {
+    assert_compatible(
+        "Time64(ns)",
+        &col(Time64NanosecondArray::from(vec![
+            Some(0),
+            Some(1_000),
+            None,
+            Some(-1),
+        ])),
     );
 }
 
