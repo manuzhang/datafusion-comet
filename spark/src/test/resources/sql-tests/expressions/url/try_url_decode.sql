@@ -30,6 +30,8 @@ INSERT INTO test_try_decode VALUES
   ('hello+world'),
   ('a%2Bb%3Dc%26d%3De'),
   ('caf%C3%A9'),
+  ('%FF'),
+  ('%ED%A0%80'),
   (''),
   (NULL),
   ('no+encoding+needed'),
