@@ -18,7 +18,7 @@
 
 # Borrowed from Hadoop
 
-# Usage: $0 'main.jar;other.jar' [sources.jar] [skip-sources=false]
+# Usage: $0 'main.jar;other.jar' [sources.jar] [skip-sources=false] [binary-legal-dir]
 #
 # The first argument is a semicolon-separated list of JARs to check. An optional
 # sources JAR is also checked unless the third argument is true (maven.source.skip).
@@ -36,8 +36,8 @@ set -e
 set -o pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-binary_license="${script_dir}/licenses/LICENSE-binary.txt"
-binary_notice="${script_dir}/licenses/NOTICE-binary.txt"
+binary_legal_dir="${4:-${script_dir}/../spark/target/binary-legal}"
+binary_license="${binary_legal_dir}/LICENSE-binary.txt"
 
 bundled_protobuf_version ()
 {
@@ -210,15 +210,17 @@ for artifact_index in "${!artifact_list[@]}"; do
   if [[ -n "${2:-}" && "${artifact_index}" -eq 0 ]] ||
       [ "${artifact_index}" -eq "${sources_index}" ] ||
       grep -q -E '^org/apache/comet/[^/]+/[^/]+/(libcomet\.(so|dylib)|comet\.dll)$' <<< "${entries}"; then
-    if ! check_license_versions; then
-      bad_artifacts+=1
-      continue
-    fi
     for resource in LICENSE NOTICE; do
-      case "${resource}" in
-        LICENSE) expected="${binary_license}" ;;
-        NOTICE) expected="${binary_notice}" ;;
-      esac
+      expected="${binary_legal_dir}/${resource}-binary.txt"
+      if [ ! -s "${expected}" ]; then
+        echo "[ERROR] Generated binary ${resource} is missing or empty: '${expected}'."
+        bad_artifacts+=1
+        continue
+      fi
+      if [ "${resource}" = LICENSE ] && ! check_license_versions; then
+        bad_artifacts+=1
+        continue
+      fi
       entry="META-INF/${resource}"
       count=$(awk -v entry="${entry}" '$0 == entry { n++ } END { print n+0 }' <<< "${entries}")
       if [ "${count}" -ne 1 ]; then

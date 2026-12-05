@@ -765,22 +765,23 @@ Spark profile (4.1) only; the nightly run covers the other Spark profiles, and t
 only run in the merge queue by default. See [Continuous Integration](ci.md) for the three tiers
 and the labels that opt a pull request into a queue-only or nightly suite.
 
-### 7. Regenerate the Binary LICENSE and NOTICE
+### 7. Verify the Generated Binary LICENSE and NOTICE
 
-When the locked native dependencies change, regenerate the legal resources for the Linux release
-JARs with [cargo-about](https://github.com/EmbarkStudios/cargo-about).
+Maven generates `LICENSE-binary.txt` and `NOTICE-binary.txt` in `spark/target/binary-legal/`
+during `prepare-package`.
+Packaging requires Python 3. When a JAR includes `libcomet`, the generator uses Cargo and the
+locked Linux release dependency graph. It installs the pinned cargo-about version on the first
+online build if needed.
+
+For an offline native build, prepare the tool and locked sources while online.
 
 ```sh
 cargo install cargo-about --version 0.9.3 --locked --features cli
 cargo fetch --locked --manifest-path native/Cargo.toml
-dev/generate-binary-license.py
-dev/generate-binary-license.py --check
 ```
 
-Review the changed entries and include both files in the dependency update. The generator reads the
-locked release dependency graph and adds vendored license files that Cargo metadata cannot describe.
-CI regenerates the files to check for drift. Maven verifies both resources in the main and sources
-JARs.
+Run `./mvnw verify -DskipTests` after building the native library. Maven checks both generated
+resources against their copies in each shaded JAR.
 
 ### Pre-PR Summary
 
