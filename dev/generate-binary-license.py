@@ -17,16 +17,16 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""Generate the LICENSE shipped in Comet's main and sources JARs.
+"""Generate the LICENSE and NOTICE shipped in Comet's main and sources JARs.
 
     cargo install cargo-about --version 0.9.3 --locked --features cli
     cargo fetch --locked --manifest-path native/Cargo.toml
-    dev/generate-binary-license.py           # refresh the file
-    dev/generate-binary-license.py --check   # verify the file without writing it
+    dev/generate-binary-license.py           # refresh both files
+    dev/generate-binary-license.py --check   # verify both files without writing them
 
 The inventory is the union of the default libcomet dependency graphs for Linux amd64
 and arm64, resolved with Cargo.lock. Cargo-about reads the packaged crate licenses.
-Vendored license files that it cannot discover are handled explicitly.
+Vendored license files and notices that it cannot discover are handled explicitly.
 """
 
 import argparse
@@ -175,25 +175,46 @@ def native_sections(about):
             yield f"{label} — upstream license:\n\n" + read_text(LICENSES / "crates" / path)
 
 
+def generate_notice(about):
+    notices = {}
+    for crate in about["crates"]:
+        package = crate["package"]
+        if package["source"] is None:
+            continue
+        for path in sorted(directory(package).glob("NOTICE*")):
+            if path.is_file():
+                notices.setdefault(read_text(path), []).append(package_label(package))
+    parts = [read_text(ROOT / "NOTICE.txt"), read_text(LICENSES / "NOTICE-binary-bundled.txt")]
+    for text, names in sorted(notices.items(), key=lambda item: (sorted(item[1]), item[0])):
+        parts.append("Notice from:\n" + crate_list(names) + "\n" + text)
+    return RULE.join(parts)
+
+
 def main():
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--check", action="store_true", help="compare the generated file")
+    parser.add_argument("--check", action="store_true", help="compare both generated files")
     args = parser.parse_args()
     about = dependency_licenses()
     license_parts = [read_text(ROOT / "LICENSE.txt"), read_text(LICENSES / "LICENSE-binary-jvm.txt")]
     license_parts.extend(native_sections(about))
-    path = LICENSES / "LICENSE-binary.txt"
-    generated = RULE.join(license_parts)
-    encoded = generated.encode("utf-8")
-    if not args.check:
-        path.write_bytes(encoded)
-    elif not path.exists() or path.read_bytes() != encoded:
-        current = read_text(path) if path.exists() else ""
-        sys.stdout.writelines(difflib.unified_diff(
-            current.splitlines(keepends=True), generated.splitlines(keepends=True),
-            str(path.relative_to(ROOT)), "generated"))
-        sys.exit("The binary LICENSE is out of date. Run dev/generate-binary-license.py.")
+    files = {"LICENSE-binary.txt": RULE.join(license_parts),
+             "NOTICE-binary.txt": generate_notice(about)}
+    stale = False
+    for name, generated in files.items():
+        path = LICENSES / name
+        encoded = generated.encode("utf-8")
+        if not args.check:
+            path.write_bytes(encoded)
+        elif not path.exists() or path.read_bytes() != encoded:
+            current = read_text(path) if path.exists() else ""
+            sys.stdout.writelines(difflib.unified_diff(
+                current.splitlines(keepends=True), generated.splitlines(keepends=True),
+                str(path.relative_to(ROOT)), "generated"))
+            stale = True
+    if stale:
+        sys.exit("The binary LICENSE or NOTICE is out of date. "
+                 "Run dev/generate-binary-license.py.")
 
 
 if __name__ == "__main__":

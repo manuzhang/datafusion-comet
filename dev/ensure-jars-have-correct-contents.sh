@@ -37,6 +37,7 @@ set -o pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 binary_license="${script_dir}/licenses/LICENSE-binary.txt"
+binary_notice="${script_dir}/licenses/NOTICE-binary.txt"
 
 bundled_protobuf_version ()
 {
@@ -213,16 +214,23 @@ for artifact_index in "${!artifact_list[@]}"; do
       bad_artifacts+=1
       continue
     fi
-    count=$(awk '$0 == "META-INF/LICENSE" { n++ } END { print n+0 }' <<< "${entries}")
-    if [ "${count}" -ne 1 ]; then
-      echo "[ERROR] Expected exactly one META-INF/LICENSE in '${artifact}'."
-      bad_artifacts+=1
-    elif ! unzip -p "${artifact}" META-INF/LICENSE | cmp -s "${binary_license}" -; then
-      echo "[ERROR] Binary LICENSE differs from the expected content in '${artifact}'."
-      bad_artifacts+=1
-    else
-      echo "[INFO] Binary LICENSE matches: '$(basename "${artifact}")'"
-    fi
+    for resource in LICENSE NOTICE; do
+      case "${resource}" in
+        LICENSE) expected="${binary_license}" ;;
+        NOTICE) expected="${binary_notice}" ;;
+      esac
+      entry="META-INF/${resource}"
+      count=$(awk -v entry="${entry}" '$0 == entry { n++ } END { print n+0 }' <<< "${entries}")
+      if [ "${count}" -ne 1 ]; then
+        echo "[ERROR] Expected exactly one ${entry} in '${artifact}'."
+        bad_artifacts+=1
+      elif ! unzip -p "${artifact}" "${entry}" | cmp -s "${expected}" -; then
+        echo "[ERROR] Binary ${resource} differs from the expected content in '${artifact}'."
+        bad_artifacts+=1
+      else
+        echo "[INFO] Binary ${resource} matches: '$(basename "${artifact}")'"
+      fi
+    done
   fi
 done
 
