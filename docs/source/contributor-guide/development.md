@@ -765,9 +765,10 @@ Spark profile (4.1) only; the nightly run covers the other Spark profiles, and t
 only run in the merge queue by default. See [Continuous Integration](ci.md) for the three tiers
 and the labels that opt a pull request into a queue-only or nightly suite.
 
-### 7. Verify the Generated Binary LICENSE
+### 7. Verify the Generated Binary LICENSE and NOTICE
 
-Maven generates `spark/target/binary-legal/LICENSE-binary.txt` during `prepare-package`.
+Maven generates `LICENSE-binary.txt` and `NOTICE-binary.txt` in `spark/target/binary-legal/`
+during `prepare-package`.
 Packaging requires Python 3. When a JAR includes `libcomet`, the generator uses Cargo and the
 locked Linux release dependency graph. It installs the pinned cargo-about version on the first
 online build if needed.
@@ -779,8 +780,8 @@ cargo install cargo-about --version 0.9.3 --locked --features cli
 cargo fetch --locked --manifest-path native/Cargo.toml
 ```
 
-Run `./mvnw verify -DskipTests` after building the native library. Maven checks the generated
-LICENSE against the copy in each shaded JAR.
+Run `./mvnw verify -DskipTests` after building the native library. Maven checks both generated
+resources against their copies in each shaded JAR.
 
 ### Pre-PR Summary
 

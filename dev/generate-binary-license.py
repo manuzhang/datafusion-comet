@@ -17,11 +17,11 @@
 # specific language governing permissions and limitations
 # under the License.
 
-"""Generate the LICENSE shipped in Comet's main and sources JARs.
+"""Generate the LICENSE and NOTICE shipped in Comet's main and sources JARs.
 
 Maven supplies a staging directory. A JAR containing libcomet gets the union of
 the default Linux amd64 and arm64 dependency graphs, resolved with Cargo.lock.
-JVM-only builds get the project and shaded JVM licenses.
+JVM-only builds get the project and shaded JVM legal resources.
 """
 
 import argparse
@@ -197,6 +197,21 @@ def ships_native_library(classes_dir):
                for path in classes_dir.glob("org/apache/comet/*/*/*"))
 
 
+def generate_notice(about):
+    notices = {}
+    for crate in about["crates"]:
+        package = crate["package"]
+        if package["source"] is None:
+            continue
+        for path in sorted(directory(package).glob("NOTICE*")):
+            if path.is_file():
+                notices.setdefault(read_text(path), []).append(package_label(package))
+    parts = [read_text(ROOT / "NOTICE.txt"), read_text(LICENSES / "NOTICE-binary-bundled.txt")]
+    for text, names in sorted(notices.items(), key=lambda item: (sorted(item[1]), item[0])):
+        parts.append("Notice from:\n" + crate_list(names) + "\n" + text)
+    return RULE.join(parts)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--output-dir", type=Path, required=True)
@@ -205,10 +220,14 @@ def main():
     parser.add_argument("--offline", choices=("true", "false"), default="false")
     args = parser.parse_args()
     license_parts = [read_text(ROOT / "LICENSE.txt"), read_text(LICENSES / "LICENSE-binary-jvm.txt")]
+    notice = read_text(ROOT / "NOTICE.txt")
     if args.classes_dir is None or ships_native_library(args.classes_dir):
-        license_parts.extend(native_sections(dependency_licenses(args.offline == "true")))
+        about = dependency_licenses(args.offline == "true")
+        license_parts.extend(native_sections(about))
+        notice = generate_notice(about)
     args.output_dir.mkdir(parents=True, exist_ok=True)
     (args.output_dir / "LICENSE-binary.txt").write_bytes(RULE.join(license_parts).encode("utf-8"))
+    (args.output_dir / "NOTICE-binary.txt").write_bytes(notice.encode("utf-8"))
 
 
 if __name__ == "__main__":

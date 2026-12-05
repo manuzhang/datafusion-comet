@@ -41,6 +41,7 @@ LICENSE = (
     + (ROOT / "dev/licenses/LICENSE-binary-jvm.txt").read_bytes()
     + b"\nCopyright example for a native dependency\n"
 )
+NOTICE = (ROOT / "NOTICE.txt").read_bytes() + b"\nNotice from a native dependency\n"
 GENERATOR = ROOT / "dev/generate-binary-license.py"
 NATIVE_LIB = "org/apache/comet/linux/amd64/libcomet.so"
 
@@ -74,13 +75,14 @@ class JarContents(unittest.TestCase):
         self.checker.parent.mkdir()
         shutil.copy(CHECKER, self.checker)
         (self.legal / "LICENSE-binary.txt").write_bytes(LICENSE)
+        (self.legal / "NOTICE-binary.txt").write_bytes(NOTICE)
         self.pom(pom(PROTOBUF))
         self.main = self.jar("main.jar")
 
     def pom(self, text):
         (self.root / "pom.xml").write_text(text)
 
-    def jar(self, name, entry=None, native=True, licenses=(LICENSE,)):
+    def jar(self, name, entry=None, native=True, licenses=(LICENSE,), notices=(NOTICE,)):
         path = self.root / name
         with warnings.catch_warnings():
             # Duplicate entries are the point of one test; zipfile warns about them.
@@ -90,6 +92,8 @@ class JarContents(unittest.TestCase):
                     archive.writestr(NATIVE_LIB, b"")
                 for text in licenses:
                     archive.writestr("META-INF/LICENSE", text)
+                for text in notices:
+                    archive.writestr("META-INF/NOTICE", text)
                 if entry:
                     archive.writestr(entry, "// source\n")
         return str(path)
@@ -148,15 +152,18 @@ class JarContents(unittest.TestCase):
         sources = self.jar("sources.jar", native=False)
         output = self.passed(self.main, sources)
         self.assertEqual(output.count("Binary LICENSE matches"), 2, output)
+        self.assertEqual(output.count("Binary NOTICE matches"), 2, output)
 
-    def test_sources_jar_without_native_library_still_requires_license(self):
-        sources = self.jar("sources.jar", native=False, licenses=())
-        self.failed([self.main, sources], "Expected exactly one META-INF/LICENSE")
+    def test_sources_jar_without_native_library_still_requires_legal_resources(self):
+        sources = self.jar("sources.jar", native=False, licenses=(), notices=())
+        self.failed([self.main, sources], "Expected exactly one META-INF/LICENSE",
+                    "Expected exactly one META-INF/NOTICE")
 
-    def test_main_jar_without_native_library_still_requires_license(self):
-        main = self.jar("main-without-native.jar", native=False, licenses=())
+    def test_main_jar_without_native_library_still_requires_legal_resources(self):
+        main = self.jar("main-without-native.jar", native=False, licenses=(), notices=())
         sources = self.jar("sources.jar", native=False)
-        self.failed([main, sources], "Expected exactly one META-INF/LICENSE")
+        self.failed([main, sources], "Expected exactly one META-INF/LICENSE",
+                    "Expected exactly one META-INF/NOTICE")
 
     def test_large_jar_listing(self):
         # A listing far beyond a pipe buffer, with libcomet first, so a grep -q on a pipe
@@ -165,13 +172,14 @@ class JarContents(unittest.TestCase):
         with zipfile.ZipFile(artifact, "w") as archive:
             archive.writestr(NATIVE_LIB, b"")
             archive.writestr("META-INF/LICENSE", LICENSE)
+            archive.writestr("META-INF/NOTICE", NOTICE)
             for i in range(30000):
                 archive.writestr(f"org/apache/comet/C{i}.class", b"")
         self.assertIn("Binary LICENSE matches", self.passed(str(artifact)))
 
     def test_jar_without_native_library_keeps_its_license(self):
         # Common and test-only jars carry no libcomet, so the binary LICENSE does not apply.
-        common = self.jar("common.jar", native=False, licenses=())
+        common = self.jar("common.jar", native=False, licenses=(), notices=())
         output = self.passed(common)
         self.assertNotIn("Binary LICENSE", output)
 
@@ -190,12 +198,27 @@ class JarContents(unittest.TestCase):
         self.assertIn(b"Apache License", text)
         self.assertIn(b"protobuf-java", text)
         self.assertNotIn(b"Native dependencies of libcomet", text)
+        self.assertEqual((output / "NOTICE-binary.txt").read_bytes(), (ROOT / "NOTICE.txt").read_bytes())
 
     def test_missing_or_duplicate_license(self):
         for licenses in [(), (LICENSE, LICENSE)]:
             with self.subTest(count=len(licenses)):
                 artifact = self.jar("native.jar", licenses=licenses)
                 self.failed([artifact], "Expected exactly one META-INF/LICENSE")
+
+    def test_missing_generated_notice(self):
+        (self.legal / "NOTICE-binary.txt").unlink()
+        self.failed([self.main], "Generated binary NOTICE is missing or empty")
+
+    def test_missing_or_duplicate_notice(self):
+        for notices in [(), (NOTICE, NOTICE)]:
+            with self.subTest(count=len(notices)):
+                artifact = self.jar("native.jar", notices=notices)
+                self.failed([artifact], "Expected exactly one META-INF/NOTICE")
+
+    def test_altered_notice(self):
+        sources = self.jar("sources.jar", native=False, notices=((ROOT / "NOTICE.txt").read_bytes(),))
+        self.failed([self.main, sources], "Binary NOTICE differs")
 
     def test_altered_license(self):
         cases = {

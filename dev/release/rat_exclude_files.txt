@@ -8,6 +8,7 @@ CLAUDE.md
 native/Cargo.lock
 # Upstream license texts used when generating the binary LICENSE.
 dev/licenses/LICENSE-binary-jvm.txt
+dev/licenses/NOTICE-binary-bundled.txt
 dev/licenses/crates/*
 dev/copyright/scala-header.txt
 dev/diffs/iceberg/*.diff

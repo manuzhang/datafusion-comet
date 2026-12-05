@@ -36,7 +36,8 @@ set -e
 set -o pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-binary_license="${4:-${script_dir}/../spark/target/binary-legal}/LICENSE-binary.txt"
+binary_legal_dir="${4:-${script_dir}/../spark/target/binary-legal}"
+binary_license="${binary_legal_dir}/LICENSE-binary.txt"
 
 bundled_protobuf_version ()
 {
@@ -209,25 +210,29 @@ for artifact_index in "${!artifact_list[@]}"; do
   if [[ -n "${2:-}" && "${artifact_index}" -eq 0 ]] ||
       [ "${artifact_index}" -eq "${sources_index}" ] ||
       grep -q -E '^org/apache/comet/[^/]+/[^/]+/(libcomet\.(so|dylib)|comet\.dll)$' <<< "${entries}"; then
-    if [ ! -s "${binary_license}" ]; then
-      echo "[ERROR] Generated binary LICENSE is missing or empty: '${binary_license}'."
-      bad_artifacts+=1
-      continue
-    fi
-    if ! check_license_versions; then
-      bad_artifacts+=1
-      continue
-    fi
-    count=$(awk '$0 == "META-INF/LICENSE" { n++ } END { print n+0 }' <<< "${entries}")
-    if [ "${count}" -ne 1 ]; then
-      echo "[ERROR] Expected exactly one META-INF/LICENSE in '${artifact}'."
-      bad_artifacts+=1
-    elif ! unzip -p "${artifact}" META-INF/LICENSE | cmp -s "${binary_license}" -; then
-      echo "[ERROR] Binary LICENSE differs from the expected content in '${artifact}'."
-      bad_artifacts+=1
-    else
-      echo "[INFO] Binary LICENSE matches: '$(basename "${artifact}")'"
-    fi
+    for resource in LICENSE NOTICE; do
+      expected="${binary_legal_dir}/${resource}-binary.txt"
+      if [ ! -s "${expected}" ]; then
+        echo "[ERROR] Generated binary ${resource} is missing or empty: '${expected}'."
+        bad_artifacts+=1
+        continue
+      fi
+      if [ "${resource}" = LICENSE ] && ! check_license_versions; then
+        bad_artifacts+=1
+        continue
+      fi
+      entry="META-INF/${resource}"
+      count=$(awk -v entry="${entry}" '$0 == entry { n++ } END { print n+0 }' <<< "${entries}")
+      if [ "${count}" -ne 1 ]; then
+        echo "[ERROR] Expected exactly one ${entry} in '${artifact}'."
+        bad_artifacts+=1
+      elif ! unzip -p "${artifact}" "${entry}" | cmp -s "${expected}" -; then
+        echo "[ERROR] Binary ${resource} differs from the expected content in '${artifact}'."
+        bad_artifacts+=1
+      else
+        echo "[INFO] Binary ${resource} matches: '$(basename "${artifact}")'"
+      fi
+    done
   fi
 done
 
